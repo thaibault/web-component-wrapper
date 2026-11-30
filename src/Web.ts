@@ -632,6 +632,10 @@ export class Web<
     // endregion
     // region helper
     /// region utility
+    /**
+     * Marks the component as disconnected and resets its connection
+     * registration state and grabbed slots.
+     */
     unregisterConnectionState(): void {
         // NOTE: Hack to support IE 11 here.
         try {
@@ -643,6 +647,9 @@ export class Web<
 
         this.slots = {}
     }
+    /**
+     * Deregisters all event listeners registered via "addSecureEventListener".
+     */
     unregisterDomNodeEventBindings(): void {
         for (const map of this.domNodeEventBindings.values())
             for (const deregister of map.values())
@@ -935,6 +942,8 @@ export class Web<
         return result
     }
     /**
+     * Evaluates given compiled dom node template against given scope. Logs
+     * compilation and evaluation errors as warnings.
      * @param options - Evaluation options.
      * @param scope - Scope to evaluate against.
      * @returns Evaluated string result or null.
@@ -1045,6 +1054,11 @@ export class Web<
                     domNode.textContent = output
 
             if (compiledDomNode.children.length) {
+                /**
+                 * Evaluates given compiled child nodes recursively and
+                 * replaces their content with their evaluated representation.
+                 * @param children - Compiled child nodes to evaluate.
+                 */
                 const evaluateChildDomNode = (
                     children: Array<CompiledDomNodeTemplateItem>
                 ) => {
@@ -1100,6 +1114,11 @@ export class Web<
         const eventMap =
             this.domNodeEventBindings.get(domNode) as EventCallbackMapping
 
+        /**
+         * Removes the registered event listener and its tracked binding unless
+         * it has already been replaced by a successor. Empty event maps are
+         * removed as well.
+         */
         const deregister = () => {
             domNode.removeEventListener(
                 name,

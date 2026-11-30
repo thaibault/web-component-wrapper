@@ -225,6 +225,9 @@ describe('Web', (): void => {
         expect(web.getPropertyValue('unknown')).toBeUndefined()
         expect(web.isStateProperty('internal')).toStrictEqual(false)
 
+        /**
+         * Dummy click handler.
+         */
         const onClick = (): void => {
             // Do nothing.
         }
@@ -263,6 +266,11 @@ describe('Web', (): void => {
         }
 
         const web = createInstance(AttributeWeb)
+        /**
+         * Evaluates given attribute value and sets it as property.
+         * @param name - Attribute name.
+         * @param value - Attribute value to evaluate.
+         */
         const set = (name: string, value: null | string): void => {
             web.evaluateStringOrNullAndSetAsProperty(name, value)
         }
@@ -369,6 +377,10 @@ describe('Web', (): void => {
 
         const web = createInstance(HandlerWeb) as
             InstanceType<typeof HandlerWeb> & {selected?: unknown}
+        /**
+         * Retrieves the currently bound "onSelect" handler.
+         * @returns Handler.
+         */
         const getHandler = (): ((...parameters: Array<unknown>) => unknown) =>
             (web.internalProperties as Mapping<() => unknown>).onSelect
         const selectCallback = jest.fn()
@@ -580,6 +592,11 @@ describe('Web', (): void => {
     test('evaluateCompiledDomNodeTemplate', (): void => {
         const web = createInstance(class extends Web {})
         const domNode = document.createTextNode('')
+        /**
+         * Creates a compiled dom node template item for the test text node.
+         * @param properties - Properties to overwrite defaults with.
+         * @returns Created item.
+         */
         const item = (
             properties: Partial<CompiledDomNodeTemplateItem>
         ): CompiledDomNodeTemplateItem =>
@@ -731,6 +748,14 @@ describe('ReactWeb', (): void => {
         let triggerOnEvent: (() => void) | undefined
         let componentProperty = 'initial'
 
+        /**
+         * Mock function component rendering a div with given property as class
+         * name and exposing its event handler.
+         * @param properties - Component properties.
+         * @param properties.onEvent - Event handler to expose.
+         * @param properties.property - Value to use as class name.
+         * @returns Rendered element.
+         */
         const component: FunctionComponent<{
             property: string
             onEvent?: () => void
@@ -834,6 +859,11 @@ describe('ReactWeb', (): void => {
         expect(document.querySelector('div')?.className).toStrictEqual('test')
     })
     test('isReactComponent', (): void => {
+        /**
+         * Creates a node mock with given constructor.
+         * @param type - Constructor to use.
+         * @returns Created node mock.
+         */
         const domNode = (type: Mapping<unknown>): Node =>
             ({constructor: type}) as unknown as Node
 
@@ -852,6 +882,13 @@ describe('ReactWeb', (): void => {
         }))).toStrictEqual(true)
     })
     test('removeKnownUnwantedPropertyKeys', (): void => {
+        /**
+         * Removes known unwanted property keys for given component content
+         * from given properties.
+         * @param content - Component content to check against.
+         * @param properties - Properties to clean up.
+         * @returns Given properties.
+         */
         const remove = (
             content: unknown, properties: Mapping<unknown>
         ): Mapping<unknown> => {
@@ -861,6 +898,11 @@ describe('ReactWeb', (): void => {
 
             return properties
         }
+        /**
+         * Creates a fresh property mapping containing unwanted and wanted
+         * keys.
+         * @returns Created properties.
+         */
         const properties = (): Mapping<unknown> =>
             ({__composed: true, isRoot: true, isTrusted: true, other: 1})
 
@@ -967,6 +1009,12 @@ describe('decorator', (): void => {
          * Mock map based class.
          */
         class MapTarget {
+            /**
+             * Delegates normalizing the property type list to the base web
+             * component class.
+             * @param value - Attribute reflection configuration.
+             * @returns Generated map.
+             */
             static normalizePropertyTypeList = (
                 value: AttributesReflectionConfiguration
             ) => Web.normalizePropertyTypeList(value)
@@ -1051,6 +1099,12 @@ describe('index', (): void => {
             .toHaveProperty('alternateName', 'name')
     })
     test('wrapAsWebComponent (name determination)', (): void => {
+        /**
+         * Creates a function component rendering a div with given static
+         * properties attached.
+         * @param properties - Static properties to attach.
+         * @returns Created component.
+         */
         const component = (
             properties: Mapping<unknown> = {}
         ): FunctionComponent<unknown> & Mapping<unknown> =>
@@ -1137,6 +1191,10 @@ describe('index', (): void => {
             .toStrictEqual(ReactWeb.renderProperties)
     })
     test('wrapAsWebComponent (register)', (): void => {
+        /**
+         * Mock function component rendering a div.
+         * @returns Rendered element.
+         */
         const component = (): ReactElement => createElement('div')
 
         wrapAsWebComponent<FunctionComponent<unknown>>(
