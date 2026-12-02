@@ -137,7 +137,7 @@
     "react-dom": "^19.3.1",
     "typescript-eslint": "^8.74.0",
     "web-documentation": "^2.0.0",
-    "weboptimizer": "^4.0.126",
+    "weboptimizer": "^4.0.129",
     "webpack-dev-server": "^6.1.0"
   },
   "peerDependencies": {
