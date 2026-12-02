@@ -192,6 +192,13 @@
       ]
     },
     "injection": {
+      "autoExclude": {
+        "pattern": {
+          "__append__": {
+            "__evaluate__": "/(.*\\/)?WebParts\\/.+/"
+          }
+        }
+      },
       "entry": {
         "__evaluate__": "2 < self.givenCommandLineArguments.length && self.givenCommandLineArguments[2].startsWith('test') ? {testBundle: './test.ts'} : 2 < self.givenCommandLineArguments.length && self.givenCommandLineArguments[2] === 'serve' ? {clientnode: 'clientnode', index: './index'} : '__auto__'"
       }

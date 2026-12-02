@@ -60,11 +60,9 @@ import {
     Logger,
     lowerCase,
     NOOP,
-    replace,
     represent,
     timeout,
     unique,
-    unwrap,
     UTILITY_SCOPE,
     UTILITY_SCOPE_NAMES
 } from 'clientnode'
@@ -90,6 +88,14 @@ import {
 } from 'clientnode/property-types'
 
 import property from './decorator'
+import {
+    attachEventHandler,
+    attachExplicitDefinedOutputEventHandler,
+    attachImplicitDefinedOutputEventHandler,
+    forwardEvent,
+    triggerOutputEvents
+} from './WebParts/events'
+import {applySlots, grabGivenSlots, grabSlotContent} from './WebParts/slots'
 // endregion
 export const log = new Logger({name: 'web-component-wrapper.web'})
 /**
@@ -1258,17 +1264,7 @@ export class Web<
      * states.
      */
     attachEventHandler() {
-        if (this.self.eventToPropertyMapping === null)
-            return
-
-        /*
-            NOTE: We only reflect properties by implicit determined events if
-            their where no explicitly defined.
-        */
-        const somethingDefined: boolean =
-            this.attachExplicitDefinedOutputEventHandler()
-
-        this.attachImplicitDefinedOutputEventHandler(!somethingDefined)
+        attachEventHandler(this)
     }
     /**
      * Attach explicitly defined event handler to synchronize internal and
@@ -1276,35 +1272,7 @@ export class Web<
      * @returns Returns "true" if there are some defined and "false" otherwise.
      */
     attachExplicitDefinedOutputEventHandler(): boolean {
-        if (!this.self.eventToPropertyMapping)
-            return false
-
-        // Grab all existing output to property definitions
-        let result = false
-        for (const name of Object.keys(this.self.eventToPropertyMapping))
-            if (!Object.prototype.hasOwnProperty.call(
-                this.internalProperties, name
-            )) {
-                result = true
-
-                this.outputEventNames.add(name)
-
-                this.setInternalPropertyValue(
-                    name,
-                    async (...parameters: Array<unknown>): Promise<void> => {
-                        const result: Mapping<unknown> | null =
-                            await this.reflectEventToProperties(
-                                name, parameters
-                            )
-
-                        if (result)
-                            parameters[0] = result
-                        this.forwardEvent(name, parameters)
-                    }
-                )
-            }
-
-        return result
+        return attachExplicitDefinedOutputEventHandler(this)
     }
     /**
      * Attach implicitly defined event handler to synchronize internal and
@@ -1313,38 +1281,14 @@ export class Web<
      * properties should be reflected.
      */
     attachImplicitDefinedOutputEventHandler(reflectProperties = true) {
-        // Determine all event handlers to inject
-        for (const [name, type] of Object.entries(this.self.propertyTypes))
-            if (
-                !Object.prototype.hasOwnProperty.call(
-                    this.internalProperties, name
-                ) &&
-                ([func, 'function'] as Array<PropertyConfiguration>)
-                    .includes(type) &&
-                !this.self.renderProperties.includes(name)
-            ) {
-                this.outputEventNames.add(name)
-
-                this.setInternalPropertyValue(
-                    name,
-                    (...parameters: Array<unknown>) => {
-                        if (reflectProperties)
-                            void this.reflectEventToProperties(
-                                name, parameters
-                            )
-
-                        this.forwardEvent(name, parameters)
-                    }
-                )
-            }
+        attachImplicitDefinedOutputEventHandler(this, reflectProperties)
     }
     /**
      * Triggers all identified events to communicate internal property / state
      * changes.
      */
     triggerOutputEvents() {
-        for (const name of this.outputEventNames)
-            this.forwardEvent(name, [this.externalProperties])
+        triggerOutputEvents(this)
     }
     /**
      * Forwards given event as the native web event.
@@ -1355,12 +1299,7 @@ export class Web<
      * otherwise true will be returned.
      */
     forwardEvent(name: string, parameters: Array<unknown>): boolean {
-        if (name.length > 'onX'.length && name.startsWith('on'))
-            name = lowerCase(name.substring(2))
-
-        return this.dispatchEvent(
-            new CustomEvent(name, {detail: {parameters}})
-        )
+        return forwardEvent(this, name, parameters)
     }
     /// endregion
     /// region slots
@@ -1372,39 +1311,7 @@ export class Web<
      * @param scope - Environment to render slots again if specified.
      */
     applySlots(targetDomNode: HTMLElement, scope: Mapping<unknown>): void {
-        for (const domNode of Array.from(
-            targetDomNode.querySelectorAll<HTMLSlotElement>('slot')
-        )) {
-            const name: null | string = domNode.getAttribute('name')
-            if (name === null || name === 'default')
-                if (this.slots.default) {
-                    if (this.self.renderSlots) {
-                        if (this.self.evaluateSlots)
-                            for (const domNode of this.slots.default)
-                                this.evaluateDomNodeTemplate(domNode, scope)
-
-                        replace(domNode, this.slots.default, Web.trimSlots)
-                    }
-                } else
-                    this.slots.default = unwrap(domNode)
-                        .map((domNode: Node): Node =>
-                            this.grabSlotContent(domNode)
-                        )
-            else if (this.slots[name]) {
-                if (this.self.renderSlots) {
-                    if (this.self.evaluateSlots)
-                        this.evaluateDomNodeTemplate(this.slots[name], scope)
-
-                    replace(domNode, this.slots[name], Web.trimSlots)
-                }
-            } else
-                this.slots[name] = this.grabSlotContent(
-                    unwrap(domNode)
-                        .filter((domNode: Node): boolean =>
-                            domNode.nodeName.toLowerCase() !== '#text'
-                        )[0]
-                ) as HTMLElement
-        }
+        applySlots(this, targetDomNode, scope)
     }
     /**
      * Determines slot content from the given node.
@@ -1412,81 +1319,13 @@ export class Web<
      * @returns Determined slot.
      */
     grabSlotContent(slot: Node): Node {
-        /*
-            If real (template) code is wrapped in a "textarea" tag, unwrap it
-            now. This extra wrapping can be used to avoid first dom rendering
-            before template code has been evaluated.
-        */
-        const element: Element | null =
-            (slot as Element).firstElementChild ? slot as Element : null
-        if (
-            element &&
-            element.firstElementChild?.nodeName.toLowerCase() === 'textarea' &&
-            (
-                !element.firstElementChild.hasAttribute('data-no-template') ||
-                element.firstElementChild.getAttribute('data-no-template') ===
-                    'false'
-            )
-        ) {
-            const content: string =
-                (element.firstElementChild as HTMLTextAreaElement).value
-            /*
-                NOTE: These kinds of slots are always used as a template and
-                should therefore be copied in every case.
-                NOTE: A flat copy should suffice since we will replace nested
-                content.
-                NOTE: Remove template content in copied node to avoid rendering
-                them before being evaluated. We cannot remove template code
-                from the source node since this would make it impossible to
-                re-instantiate this slot during whole component
-                re-instantiation.
-            */
-            element.classList.remove('web-component-template')
-            const newSlot: Element = element.cloneNode() as Element
-            element.classList.add('web-component-template')
-            newSlot.innerHTML = ''
-            ;(newSlot as Element & {template: string}).template = content
-            return newSlot
-        }
-
-        return this.self.cloneSlots ? slot.cloneNode(true) : slot
+        return grabSlotContent(this, slot)
     }
     /**
      * Saves given slots.
      */
     grabGivenSlots(): void {
-        this.slots = {}
-
-        for (const slot of Array.from(this.querySelectorAll('[slot]'))) {
-            // NOTE: This is how we avoid grabbing slots from nested components.
-            let currentElement: Node | null = slot.parentNode
-            let skip = true
-            while (currentElement) {
-                if (currentElement.nodeName.includes('-')) {
-                    if (currentElement === this)
-                        skip = false
-
-                    break
-                }
-
-                currentElement = currentElement.parentNode
-            }
-            if (skip)
-                continue
-
-            const slotValue = slot.getAttribute('slot')?.trim()
-            this.slots[slotValue ?? slot.nodeName.toLowerCase()] =
-                this.grabSlotContent(slot) as HTMLElement
-        }
-
-        if (this.slots.default)
-            this.slots.default =
-                ([] as Array<Node>).concat(this.slots.default)
-        else if (this.childNodes.length > 0)
-            this.slots.default = Array.from(this.childNodes)
-                .map((domNode: Node): Node => this.grabSlotContent(domNode))
-        else
-            this.slots.default = []
+        grabGivenSlots(this)
     }
     /// endregion
     /// region properties
