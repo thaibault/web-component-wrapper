@@ -20,7 +20,7 @@ import type {Mapping} from 'clientnode'
 
 import {replace, unwrap} from 'clientnode'
 
-import Web from '../Web'
+import type Web from '../Web'
 // endregion
 /**
  * Component properties and methods needed to grab and apply slots.
@@ -58,7 +58,11 @@ export const applySlots = (
                         for (const domNode of component.slots.default)
                             component.evaluateDomNodeTemplate(domNode, scope)
 
-                    replace(domNode, component.slots.default, Web.trimSlots)
+                    replace(
+                        domNode,
+                        component.slots.default,
+                        component.self.trimSlots
+                    )
                 }
             } else
                 component.slots.default = unwrap(domNode)
@@ -72,7 +76,9 @@ export const applySlots = (
                         component.slots[name], scope
                     )
 
-                replace(domNode, component.slots[name], Web.trimSlots)
+                replace(
+                    domNode, component.slots[name], component.self.trimSlots
+                )
             }
         } else
             component.slots[name] = component.grabSlotContent(
