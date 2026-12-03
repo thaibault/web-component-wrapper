@@ -46,12 +46,10 @@ import {
     camelCaseToDelimited,
     compile,
     convertPlainObjectToMap,
-    delimitedToCamelCase,
     evaluate,
     isObject,
     lowerCase,
     NOOP,
-    represent,
     timeout,
     unique,
     UTILITY_SCOPE
@@ -60,6 +58,12 @@ import {boolean, func} from 'clientnode/property-types'
 
 import property from './decorator'
 import {evaluateStringOrNullAndSetAsProperty} from './WebParts/attributes'
+import {
+    addSecureEventListener,
+    applyBinding,
+    applyBindings,
+    unregisterDomNodeEventBindings
+} from './WebParts/binding'
 import {
     attachEventHandler,
     attachExplicitDefinedOutputEventHandler,
@@ -637,9 +641,7 @@ export class Web<
      * Deregisters all event listeners registered via "addSecureEventListener".
      */
     unregisterDomNodeEventBindings(): void {
-        for (const map of this.domNodeEventBindings.values())
-            for (const deregister of map.values())
-                deregister()
+        unregisterDomNodeEventBindings(this)
     }
     //// region dom nodes
     /**
@@ -656,128 +658,7 @@ export class Web<
         eventBindings = true,
         valueBindings = true
     ): void {
-        if (!(domNode as Partial<HTMLElement>).getAttributeNames)
-            return
-
-        for (const attributeName of (domNode as HTMLElement).getAttributeNames(
-        )) {
-            let name: KnownEventName | undefined
-            if (attributeName.startsWith('data-bind-'))
-                name = attributeName.substring('data-bind-'.length) as
-                    KnownEventName
-            else if (attributeName.startsWith('bind-'))
-                name = attributeName.substring('bind-'.length) as
-                    KnownEventName
-
-            if (name) {
-                const value: null | string = (domNode as HTMLElement)
-                    .getAttribute(attributeName)
-
-                if (value === null)
-                    continue
-
-                if (
-                    valueBindings &&
-                    (
-                        name.startsWith('attribute-') ||
-                        name.startsWith('property-')
-                    )
-                ) {
-                    const evaluated: EvaluationResult =
-                        evaluate(value, {scope, binding: domNode})
-
-                    if (evaluated.error) {
-                        void log.warn(
-                            'Error occurred during processing given',
-                            `attribute binding "${attributeName}" on node:`,
-                            domNode,
-                            evaluated.error
-                        )
-                        continue
-                    }
-
-                    if (name.startsWith('attribute-'))
-                        (domNode as HTMLElement).setAttribute(
-                            name.substring('attribute-'.length),
-                            (evaluated as PositiveEvaluationResult).result
-                        )
-                    else
-                        /*
-                            NOTE: Cast to "textContent" to have a writable
-                            property here.
-                        */
-                        domNode[delimitedToCamelCase(
-                            name.substring('property-'.length)
-                        ) as 'textContent'] =
-                            (evaluated as PositiveEvaluationResult).result
-                } else if (eventBindings && name.startsWith('on-')) {
-                    name =
-                        delimitedToCamelCase(name.substring('on-'.length)) as
-                            KnownEventName
-
-                    scope = {
-                        log,
-                        event: undefined,
-                        parameters: undefined,
-                        ...scope
-                    }
-                    /*
-                        NOTE: We pre-compile event listener since they should
-                        usually be called more often than binded.
-                    */
-                    const compilation: CompilationResult = compile(
-                        value, {scope, execute: true, binding: domNode}
-                    )
-
-                    if (compilation.error)
-                        void log.warn(
-                            'Error occurred during compiling given event',
-                            `binding "${attributeName}" on node:`,
-                            domNode,
-                            compilation.error
-                        )
-                    else
-                        this.addSecureEventListener(
-                            domNode,
-                            name,
-                            (...parameters: Array<unknown>): void => {
-                                scope.event = parameters[0]
-                                scope.parameters = parameters
-
-                                try {
-                                    compilation.templateFunction(
-                                        /*
-                                            NOTE: We want to be sure to have
-                                            the same ordering as we have for
-                                            the scope names and to call
-                                            internal registered getter by
-                                            retrieving values. So simple using
-                                            "...Object.values(scope)" is not
-                                            appreciate here.
-                                        */
-                                        ...compilation.originalScopeNames.map(
-                                            (name: string): unknown =>
-                                                scope[name]
-                                        )
-                                    )
-                                } catch (error) {
-                                    void log.warn(
-                                        'Error occurred during processing',
-                                        'given event binding',
-                                        `"${attributeName}" on node:`,
-                                        domNode,
-                                        `Given expression "${value}" could`,
-                                        'not be evaluated with given scope',
-                                        'names "' +
-                                        compilation.scopeNames.join('", "') +
-                                        `": ${represent(error)}`
-                                    )
-                                }
-                            }
-                        )
-                }
-            }
-        }
+        applyBinding(this, domNode, scope, eventBindings, valueBindings)
     }
     /**
      * Binds properties and event handler to given, sibling, and nested nodes.
@@ -796,29 +677,9 @@ export class Web<
         eventBindings = true,
         valueBindings = true
     ) {
-        while (domNode) {
-            if (
-                (domNode as Partial<HTMLElement>).attributes?.length &&
-                (renderSlots || !(domNode as HTMLElement).getAttribute('slot'))
-            )
-                this.applyBinding(
-                    domNode, scope, eventBindings, valueBindings
-                )
-            /*
-                NOTE: Slots of nested custom components (recognized by their
-                dash in name) should be rendered by their own.
-            */
-            if (!domNode.nodeName.toLowerCase().includes('-'))
-                this.applyBindings(
-                    domNode.firstChild,
-                    scope,
-                    true,
-                    eventBindings,
-                    valueBindings
-                )
-
-            domNode = domNode.nextSibling
-        }
+        applyBindings(
+            this, domNode, scope, renderSlots, eventBindings, valueBindings
+        )
     }
     /**
      * Compiles given node content and their children. Provides a corresponding
@@ -1085,50 +946,9 @@ export class Web<
         options?: boolean | AddEventListenerOptions,
         removeOptions?: EventListenerOptions
     ): () => void {
-        /*
-            NOTE: Has to be done before retrieving the event map since it may
-            be removed when the old handler was the last one registered.
-        */
-        this.domNodeEventBindings.get(domNode)?.get(name)?.()
-
-        if (!this.domNodeEventBindings.has(domNode))
-            this.domNodeEventBindings.set(
-                // eslint-disable-next-line func-call-spacing
-                domNode, new Map<string, () => void>()
-            )
-
-        const eventMap =
-            this.domNodeEventBindings.get(domNode) as EventCallbackMapping
-
-        /**
-         * Removes the registered event listener and its tracked binding unless
-         * it has already been replaced by a successor. Empty event maps are
-         * removed as well.
-         */
-        const deregister = () => {
-            domNode.removeEventListener(
-                name,
-                handler as EventListenerOrEventListenerObject,
-                removeOptions
-            )
-
-            // NOTE: An outdated deregister should not remove its successor.
-            if (eventMap.get(name) === deregister)
-                eventMap.delete(name)
-
-            if (
-                eventMap.size === 0 &&
-                this.domNodeEventBindings.get(domNode) === eventMap
-            )
-                this.domNodeEventBindings.delete(domNode)
-        }
-        eventMap.set(name, deregister)
-
-        domNode.addEventListener(
-            name, handler as EventListenerOrEventListenerObject, options
+        return addSecureEventListener(
+            this, domNode, name, handler, options, removeOptions
         )
-
-        return deregister
     }
     //// endregion
     /**
