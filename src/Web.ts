@@ -23,14 +23,11 @@ import type {
     KnownEventName,
     KnownWindowEventMap,
     Mapping,
-    PositiveEvaluationResult,
-    PlainObject,
-    TemplateFunction
+    PositiveEvaluationResult
 } from 'clientnode'
 
 import type {
     AttributesReflectionConfiguration,
-    CallbackScope,
     CompiledDomNodeTemplateItem,
     CompilerOptions,
     ComponentAdapter,
@@ -51,20 +48,17 @@ import {
     camelCaseToDelimited,
     compile,
     convertPlainObjectToMap,
-    copy,
     delimitedToCamelCase,
     evaluate,
     extend,
     isFunction,
     isObject,
-    Logger,
     lowerCase,
     NOOP,
     represent,
     timeout,
     unique,
-    UTILITY_SCOPE,
-    UTILITY_SCOPE_NAMES
+    UTILITY_SCOPE
 } from 'clientnode'
 import {
     any,
@@ -80,14 +74,13 @@ import {
     number,
     object,
     objectOf,
-    oneOf,
-    oneOfType,
     shape,
     string,
     symbol
 } from 'clientnode/property-types'
 
 import property from './decorator'
+import {evaluateStringOrNullAndSetAsProperty} from './WebParts/attributes'
 import {
     attachEventHandler,
     attachExplicitDefinedOutputEventHandler,
@@ -95,9 +88,10 @@ import {
     forwardEvent,
     triggerOutputEvents
 } from './WebParts/events'
+import {log} from './WebParts/log'
 import {applySlots, grabGivenSlots, grabSlotContent} from './WebParts/slots'
 // endregion
-export const log = new Logger({name: 'web-component-wrapper.web'})
+export {log}
 /**
  * Derives a valid custom element tag name from given component name. Custom
  * element names have to contain a hyphen, so "web-" is prepended to names
@@ -1648,246 +1642,7 @@ export class Web<
     evaluateStringOrNullAndSetAsProperty(
         attributeName: string, value: null | string
     ): void {
-        const preEvaluate: boolean = attributeName.startsWith('-')
-        const effectiveAttributeName: string = preEvaluate ?
-            attributeName.substring(1) :
-            attributeName
-
-        let name: string = delimitedToCamelCase(effectiveAttributeName)
-        const alias: null | string = this.getPropertyAlias(name)
-        if (
-            alias &&
-            Object.prototype.hasOwnProperty.call(
-                this.self.propertyTypes, alias
-            )
-        )
-            name = alias
-
-        if (Object.prototype.hasOwnProperty.call(
-            this.self.propertyTypes, name
-        )) {
-            const type: PropertyConfiguration = this.self.propertyTypes[name]
-
-            if (preEvaluate) {
-                if (value) {
-                    const result: EvaluationResult = evaluate(
-                        value, {scope: {...UTILITY_SCOPE}, binding: this}
-                    )
-
-                    if (result.error) {
-                        void log.warn(
-                            `Failed to process pre-evaluation attribute`,
-                            `"${attributeName}": ${result.error}. Will be`,
-                            'set to "undefined".'
-                        )
-
-                        this.setInternalPropertyValue(name, undefined)
-                    } else {
-                        this.setInternalPropertyValue(name, result.result)
-                        this.setExternalPropertyValue(name, result.result)
-                    }
-                }
-            } else
-                switch (type) {
-                case boolean:
-                case 'boolean': {
-                    const booleanValue = ![null, 'false'].includes(value)
-                    this.setInternalPropertyValue(name, booleanValue)
-                    this.setExternalPropertyValue(name, booleanValue)
-
-                    break
-                }
-                case func:
-                case 'function': {
-                    let error: null | string = null
-                    let templateFunction: TemplateFunction | undefined
-
-                    const scopeNames = [
-                        'data',
-                        'event',
-                        'firstArgument',
-                        'firstParameter',
-                        'options'
-                    ] as const
-
-                    if (value) {
-                        const result: CompilationResult = compile(
-                            value,
-                            {
-                                scope: (scopeNames as unknown as Array<string>)
-                                    .concat(
-                                        'parameters',
-                                        'scope',
-                                        UTILITY_SCOPE_NAMES
-                                    ),
-                                execute: true,
-                                binding: this
-                            }
-                        )
-                        error = result.error
-                        templateFunction = result.templateFunction
-
-                        if (error)
-                            void log.warn(
-                                'Failed to compile given handler',
-                                `"${attributeName}": ${error}.`
-                            )
-                    }
-
-                    this.setInternalPropertyValue(
-                        name,
-                        (...parameters: Array<unknown>): unknown => {
-                            if (this.outputEventNames.has(name))
-                                void this.reflectEventToProperties(
-                                    name, parameters
-                                )
-
-                            let result: unknown = undefined
-                            if (!error) {
-                                const scope = {
-                                    parameters,
-                                    ...UTILITY_SCOPE
-                                } as
-                                    unknown as
-                                    CallbackScope
-                                for (const name of scopeNames)
-                                    scope[name] = parameters[0]
-
-                                try {
-                                    result = templateFunction?.(
-                                        ...scopeNames
-                                            .map((name) => scope[name]),
-                                        parameters,
-                                        scope,
-                                        ...UTILITY_SCOPE_NAMES
-                                            .map((name) => UTILITY_SCOPE[name])
-                                    )
-                                } catch (error) {
-                                    void log.warn(
-                                        'Failed to evaluate function',
-                                        `"${attributeName}" with expression`,
-                                        `"${value as string}" and scope`,
-                                        'variables',
-                                        `"${scopeNames.join('", "')}" set to`,
-                                        `"${represent(parameters)}":`,
-                                        `${error as string}. Set property`,
-                                        `to "undefined".`
-                                    )
-                                }
-                            }
-
-                            if (!this.self.renderProperties.includes(name))
-                                this.forwardEvent(name, parameters)
-
-                            return result
-                        }
-                    )
-
-                    if (!error)
-                        this.setExternalPropertyValue(name, templateFunction)
-
-                    break
-                }
-                case 'json': {
-                    if (value) {
-                        let evaluated: PlainObject
-                        try {
-                            evaluated = JSON.parse(value) as PlainObject
-                        } catch (error) {
-                            void log.warn(
-                                'Error occurred during parsing given json',
-                                `attribute "${attributeName}":`,
-                                represent(error)
-                            )
-
-                            break
-                        }
-                        // NOTE: That both values do have to be avoided.
-                        this.setInternalPropertyValue(name, evaluated)
-                        this.setExternalPropertyValue(
-                            name, copy(evaluated, false, 1)
-                        )
-                    } else {
-                        this.setInternalPropertyValue(name, null)
-                        this.setExternalPropertyValue(name, null)
-                    }
-
-                    break
-                }
-                case number:
-                case 'number': {
-                    if (value === null) {
-                        this.setInternalPropertyValue(name, value)
-                        this.setExternalPropertyValue(name, value)
-
-                        break
-                    }
-                    /*
-                        NOTE: You should not name this variable "number" since
-                        babel gets confused caused by existing module wide
-                        property type variable "number".
-                    */
-                    let numberValue: number | undefined = parseFloat(value)
-                    if (isNaN(numberValue))
-                        numberValue = undefined
-
-                    this.setInternalPropertyValue(name, numberValue)
-                    this.setExternalPropertyValue(name, numberValue)
-
-                    break
-                }
-                case string:
-                case 'string': {
-                    this.setInternalPropertyValue(name, value)
-                    this.setExternalPropertyValue(name, value)
-
-                    break
-                }
-                case any:
-                case array:
-                case arrayOf:
-                case element:
-                case elementType:
-                case instanceOf:
-                case node:
-                case object:
-                case 'object':
-                case objectOf:
-                case oneOf:
-                case oneOfType:
-                case shape:
-                case exact:
-                case symbol:
-                default: {
-                    if (value) {
-                        const evaluated: EvaluationResult =
-                            evaluate(value, {binding: this})
-                        if (evaluated.error) {
-                            void log.warn(
-                                'Error occurred during processing given',
-                                `attribute configuration "${attributeName}":`,
-                                evaluated.error
-                            )
-
-                            break
-                        }
-                        // NOTE: That both values do have to be avoided.
-                        this.setInternalPropertyValue(name, evaluated.result)
-                        this.setExternalPropertyValue(
-                            name, copy(evaluated.result, false, 1)
-                        )
-                    } else if (this.hasAttribute(attributeName)) {
-                        this.setInternalPropertyValue(name, true)
-                        this.setExternalPropertyValue(name, true)
-                    } else {
-                        this.setInternalPropertyValue(name, null)
-                        this.setExternalPropertyValue(name, null)
-                    }
-
-                    break
-                }
-                }
-        }
+        evaluateStringOrNullAndSetAsProperty(this, attributeName, value)
     }
     /// endregion
     /// region render
