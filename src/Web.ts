@@ -18,7 +18,6 @@
 */
 // region imports
 import type {
-    CompilationResult,
     EvaluationResult,
     KnownEventName,
     KnownWindowEventMap,
@@ -44,7 +43,6 @@ import type {
 
 import {
     camelCaseToDelimited,
-    compile,
     convertPlainObjectToMap,
     evaluate,
     isObject,
@@ -80,6 +78,11 @@ import {
     reflectProperties
 } from './WebParts/reflection'
 import {applySlots, grabGivenSlots, grabSlotContent} from './WebParts/slots'
+import {
+    compileDomNodeTemplate,
+    evaluateCompiledDomNodeTemplate,
+    evaluateDomNodeTemplate
+} from './WebParts/template'
 // endregion
 export {log}
 /**
@@ -703,90 +706,7 @@ export class Web<
         scope: ScopeDeclaration = [],
         options: CompilerOptions = {}
     ): CompiledDomNodeTemplateItem | null {
-        options = {
-            ignoreComponents: true,
-            ignoreNestedComponents: true,
-            unsafe: this.self.renderUnsafe,
-            ...options
-        }
-        const nodeName: string = domNode.nodeName.toLowerCase()
-        /*
-            NOTE: Slots of nested custom components (recognized by their dash
-            in name) should be rendered / controlled by them on their own.
-        */
-        if (options.ignoreComponents && nodeName.includes('-'))
-            return null
-
-        if (options.unsafe) {
-            let template: string =
-                (domNode as unknown as HTMLElement).innerHTML
-
-            if (
-                !template &&
-                (domNode as NodeType & {template: string}).template
-            )
-                template = (domNode as NodeType & {template: string}).template
-
-            if (this.self.hasCode(template)) {
-                const result: CompilationResult =
-                    compile(`\`${template}\``, {scope})
-
-                return {
-                    domNode,
-                    children: [],
-                    error: result.error,
-                    scopeNames: result.scopeNames,
-                    template,
-                    templateFunction: result.templateFunction
-                }
-            }
-
-            return null
-        }
-
-        let template: null | string = null
-        if (nodeName === '#text') {
-            const content: null | string = domNode.textContent
-
-            if (content && this.self.hasCode(content))
-                template = content.replace(/&nbsp;/g, ' ').trim()
-        }
-
-        const children: Array<CompiledDomNodeTemplateItem> = []
-
-        const result: CompiledDomNodeTemplateItem = {children, domNode}
-
-        if (template) {
-            const compilationResult: CompilationResult =
-                compile(`\`${template}\``, {scope})
-
-            result.error = compilationResult.error
-            result.scopeNames = compilationResult.scopeNames
-            result.template = template
-            result.templateFunction = compilationResult.templateFunction
-        }
-
-        // Compile content of each nested node.
-        let currentDomNode: ChildNode | null = domNode.firstChild
-        while (currentDomNode) {
-            if (!options.filter || options.filter(currentDomNode)) {
-                const result = this.compileDomNodeTemplate(
-                    currentDomNode,
-                    scope,
-                    {
-                        ...options,
-                        ignoreComponents: options.ignoreNestedComponents
-                    }
-                )
-
-                if (result)
-                    children.push(result)
-            }
-
-            currentDomNode = currentDomNode.nextSibling
-        }
-
-        return result
+        return compileDomNodeTemplate(this, domNode, scope, options)
     }
     /**
      * Evaluates given compiled dom node template against given scope. Logs
@@ -798,37 +718,7 @@ export class Web<
     evaluateCompiledDomNodeTemplate(
         options: CompiledDomNodeTemplateItem, scope: Mapping<unknown>
     ): null | string {
-        const {domNode, error, templateFunction, scopeNames} = options
-
-        if (!(templateFunction && scopeNames))
-            return null
-
-        if (error) {
-            void log.warn(
-                'Error occurred during compiling node content:',
-                error
-            )
-
-            return null
-        }
-
-        let output: null | string = null
-
-        try {
-            output = templateFunction(...scopeNames.map(
-                (name: string): unknown => scope[name]
-            ))
-        } catch (error) {
-            void log.warn(
-                `Error occurred when "${this.self._name}" is  running`,
-                `"${String(templateFunction)}": with bound`,
-                `names "${scopeNames.join('", "')}":`,
-                `"${error as string}". Rendering node:`,
-                domNode
-            )
-        }
-
-        return output
+        return evaluateCompiledDomNodeTemplate(this, options, scope)
     }
     /**
      * Compiles and evaluates given node content and their children. Replaces
@@ -861,73 +751,7 @@ export class Web<
             unsafe?: boolean
         } = {}
     ): void {
-        options = {
-            domNodeTemplateCache: this.domNodeTemplateCache,
-            ignoreComponents: true,
-            ignoreNestedComponents: true,
-            unsafe: this.self.renderUnsafe,
-            ...options
-        }
-        const domNodeTemplateCache = options.domNodeTemplateCache as
-            DomNodeToCompiledTemplateMap
-
-        if (!domNodeTemplateCache.has(domNode)) {
-            const compilerOptions: CompilerOptions = {
-                filter: options.filter,
-                ignoreComponents: options.ignoreComponents,
-                ignoreNestedComponents: options.ignoreNestedComponents,
-                unsafe: options.unsafe
-            }
-            const compiledDomNode =
-                this.compileDomNodeTemplate(domNode, scope, compilerOptions)
-            if (compiledDomNode)
-                domNodeTemplateCache.set(domNode, compiledDomNode)
-        }
-
-        if (domNodeTemplateCache.has(domNode)) {
-            const compiledDomNode = domNodeTemplateCache.get(domNode) as
-                CompiledDomNodeTemplateItem
-
-            const output =
-                this.evaluateCompiledDomNodeTemplate(compiledDomNode, scope)
-
-            if (output !== null)
-                if (
-                    options.unsafe &&
-                    (domNode as unknown as Element).innerHTML
-                )
-                    (domNode as unknown as Element).innerHTML = output
-                else
-                    domNode.textContent = output
-
-            if (compiledDomNode.children.length) {
-                /**
-                 * Evaluates given compiled child nodes recursively and
-                 * replaces their content with their evaluated representation.
-                 * @param children - Compiled child nodes to evaluate.
-                 */
-                const evaluateChildDomNode = (
-                    children: Array<CompiledDomNodeTemplateItem>
-                ) => {
-                    for (const childCompiledDomNode of children) {
-                        const output =
-                            this.evaluateCompiledDomNodeTemplate(
-                                childCompiledDomNode, scope
-                            )
-
-                        if (output !== null)
-                            childCompiledDomNode.domNode.textContent = output
-
-                        if (childCompiledDomNode.children.length)
-                            evaluateChildDomNode(childCompiledDomNode.children)
-                    }
-                }
-                evaluateChildDomNode(compiledDomNode.children)
-            }
-        }
-
-        if (options.applyBindings)
-            this.applyBindings(domNode, scope)
+        evaluateDomNodeTemplate(this, domNode, scope, options)
     }
     /**
      * Adds an event listener to the given dom node so that it will be
