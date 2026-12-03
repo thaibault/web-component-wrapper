@@ -33,8 +33,6 @@ import type {
     ComponentAdapter,
     DomNodeToCompiledTemplateMap,
     EventCallbackMapping,
-    EventMapper,
-    EventMapping,
     EventToPropertyMapping,
     NormalizedAttributesReflectionConfiguration,
     PropertiesConfiguration,
@@ -50,8 +48,6 @@ import {
     convertPlainObjectToMap,
     delimitedToCamelCase,
     evaluate,
-    extend,
-    isFunction,
     isObject,
     lowerCase,
     NOOP,
@@ -60,24 +56,7 @@ import {
     unique,
     UTILITY_SCOPE
 } from 'clientnode'
-import {
-    any,
-    array,
-    arrayOf,
-    boolean,
-    element,
-    elementType,
-    exact,
-    func,
-    instanceOf,
-    node,
-    number,
-    object,
-    objectOf,
-    shape,
-    string,
-    symbol
-} from 'clientnode/property-types'
+import {boolean, func} from 'clientnode/property-types'
 
 import property from './decorator'
 import {evaluateStringOrNullAndSetAsProperty} from './WebParts/attributes'
@@ -89,6 +68,13 @@ import {
     triggerOutputEvents
 } from './WebParts/events'
 import {log} from './WebParts/log'
+import {
+    generateAliasIndex,
+    isStateProperty,
+    reflectEventToProperties,
+    reflectExternalProperties,
+    reflectProperties
+} from './WebParts/reflection'
 import {applySlots, grabGivenSlots, grabSlotContent} from './WebParts/slots'
 // endregion
 export {log}
@@ -1329,136 +1315,21 @@ export class Web<
      * @returns Boolean result.
      */
     isStateProperty(name: string): boolean {
-        return Boolean(
-            this.instance?.current?.state &&
-            (
-                Object.prototype.hasOwnProperty.call(
-                    this.instance.current.state, name
-                ) ||
-                this.instance.current.state.modelState &&
-                Object.prototype.hasOwnProperty.call(
-                    this.instance.current.state.modelState, name
-                )
-            )
-        )
+        return isStateProperty(this, name)
     }
     /**
      * Generates an alias to name and the other way around mapping if not
      * exists.
      */
     generateAliasIndex() {
-        if (!this.self._propertyAliasIndex) {
-            this.self._propertyAliasIndex = {...this.self.propertyAliases}
-            // Align alias mapping for better performance while mapping them.
-            for (const [name, value] of Object.entries(
-                this.self._propertyAliasIndex
-            ))
-                if (!Object.prototype.hasOwnProperty.call(
-                    this.self._propertyAliasIndex, value
-                ))
-                    this.self._propertyAliasIndex[value] = name
-        }
+        generateAliasIndex(this)
     }
     /**
      * Reflects wrapped component state back to web-component's attributes.
      * @param properties - Properties to update in reflected attribute state.
      */
     reflectExternalProperties(properties: Partial<ExternalProperties>): void {
-        /*
-            NOTE: We can avoid an additional attribute parsing for
-            reflections.
-        */
-        this.ignoreAttributeUpdateObservations = true
-        for (const [name, value] of Object.entries(properties)) {
-            this.setExternalPropertyValue(name, value)
-
-            if (!this.isConnected)
-                continue
-
-            const attributeName: string = camelCaseToDelimited(name)
-            if (this.self._propertiesToReflectAsAttributes?.has(name))
-                switch (
-                    this.self._propertiesToReflectAsAttributes.get(name)
-                ) {
-                case boolean:
-                case 'boolean':
-                    if (value) {
-                        if (this.getAttribute(attributeName) !== '')
-                            this.setAttribute(attributeName, '')
-                    } else if (this.hasAttribute(attributeName))
-                        this.removeAttribute(attributeName)
-                    break
-                case func:
-                case 'function':
-                    break
-                case 'json':
-                    if (value) {
-                        const representation: string = JSON.stringify(value)
-                        if (
-                            representation &&
-                            this.getAttribute(attributeName) !== representation
-                        ) {
-                            this.setAttribute(attributeName, representation)
-
-                            break
-                        }
-                    }
-                    if (this.hasAttribute(attributeName))
-                        this.removeAttribute(attributeName)
-
-                    break
-                case number:
-                case 'number':
-                    if (typeof value === 'number' && !isNaN(value)) {
-                        const valueAsString = String(value)
-                        if (this.getAttribute(attributeName) !== valueAsString)
-                            this.setAttribute(attributeName, valueAsString)
-                    } else if (this.hasAttribute(attributeName))
-                        this.removeAttribute(attributeName)
-
-                    break
-                case string:
-                case 'string':
-                    if (value) {
-                        if (this.getAttribute(attributeName) !== value)
-                            this.setAttribute(attributeName, value as string)
-                    } else if (this.hasAttribute(attributeName))
-                        this.removeAttribute(attributeName)
-
-                    break
-                case any:
-                case array:
-                case arrayOf:
-                case element:
-                case elementType:
-                case instanceOf:
-                case node:
-                case object:
-                case 'object':
-                case objectOf:
-                case shape:
-                case exact:
-                case symbol:
-                default:
-                    if (value) {
-                        const representation: string = represent(value)
-                        if (
-                            representation &&
-                            this.getAttribute(attributeName) !== representation
-                        ) {
-                            this.setAttribute(attributeName, representation)
-
-                            break
-                        }
-                    }
-                    if (this.hasAttribute(attributeName))
-                        this.removeAttribute(attributeName)
-
-                    break
-                }
-        }
-
-        this.ignoreAttributeUpdateObservations = false
+        reflectExternalProperties(this, properties)
     }
     /**
      * Reflects wrapped component state back to web-component's attributes and
@@ -1466,46 +1337,7 @@ export class Web<
      * @param properties - Properties to update in reflected property state.
      */
     reflectProperties(properties: Partial<ExternalProperties>): void {
-        this.reflectExternalProperties(properties)
-
-        /*
-            NOTE: Do not reflect properties which are hold in state. These
-            values are only set once when they are explicitly set
-            (see "setPropertyValue").
-        */
-        if (
-            this.instance?.current?.state &&
-            typeof this.instance.current.state === 'object'
-        )
-            for (const name of Object.keys(this.instance.current.state)
-                .concat(
-                    this.instance.current.state.modelState ?
-                        Object.keys(this.instance.current.state.modelState) :
-                        []
-                )
-            )
-                if (Object.prototype.hasOwnProperty.call(
-                    this.internalProperties, name
-                ))
-                    /*
-                        We want to avoid fully deleting this property to know
-                        which properties exist in the underlying instance.
-                    */
-                    this.setInternalPropertyValue(name, undefined)
-
-        if (
-            (this.internalProperties.model as {state?: unknown} | null)?.state
-        ) {
-            delete (this.internalProperties.model as {state: unknown}).state
-
-            this.setInternalPropertyValue(
-                'model', this.internalProperties.model
-            )
-        }
-
-        for (const name of this.self.controllableProperties)
-            if (Object.prototype.hasOwnProperty.call(properties, name))
-                this.setInternalPropertyValue(name, properties[name])
+        reflectProperties(this, properties)
     }
     /**
      * Reflect the given event handler call with the given parameter back to
@@ -1517,121 +1349,7 @@ export class Web<
     async reflectEventToProperties(
         name: string, parameters: Array<unknown>
     ): Promise<Partial<ExternalProperties> | null> {
-        /*
-            NOTE: We enforce to update component state immediately after an
-            event occurs since batching usually does not make sense here. An
-            event runs within its own context.
-            On the other hand, it can be necessary to immediately reflect a
-            property change to the component internal state to avoid
-            contradicting internal render cycles.
-        */
-        const oldBatchUpdatesConfiguration: boolean = this.batchUpdates
-        this.batchUpdates = false
-
-        let result: Partial<ExternalProperties> | null = null
-
-        let handled = false
-        // region check if there exists an explicit mapper
-        if (
-            this.self.eventToPropertyMapping &&
-            Object.prototype.hasOwnProperty.call(
-                this.self.eventToPropertyMapping, name
-            ) &&
-            isFunction(this.self.eventToPropertyMapping[name])
-        ) {
-            const wrappedMapping: (
-                EventMapping<ExternalProperties, InternalProperties> |
-                Promise<EventMapping<ExternalProperties, InternalProperties>>
-            ) = (
-                this.self.eventToPropertyMapping[name] as
-                    EventMapper<ExternalProperties, InternalProperties>
-            )(...parameters, this)
-
-            const mapping: EventMapping<
-                ExternalProperties, InternalProperties
-            > = (
-                wrappedMapping &&
-                'then' in wrappedMapping &&
-                isFunction((wrappedMapping as {then: unknown}).then)
-            ) ?
-                await wrappedMapping :
-                wrappedMapping as
-                    EventMapping<ExternalProperties, InternalProperties>
-
-            handled = true
-            if (Array.isArray(mapping)) {
-                result = mapping[0]
-                this.reflectProperties(result)
-                extend(true, this.internalProperties, mapping[1])
-            } else if (mapping === null)
-                handled = false
-            else if (typeof mapping === 'object') {
-                result = mapping
-                this.reflectProperties(mapping)
-            }
-        }
-        // endregion
-        if (!handled && parameters.length > 0 && isObject(parameters[0])) {
-            /*
-                Identified as somehow throw data back event (no synthetic
-                event; derived from a user-triggered one) when following
-                condition does not hold.
-            */
-            let newProperties: ExternalProperties =
-                parameters[0] as ExternalProperties
-            if (
-                'persist' in parameters[0] &&
-                isFunction((parameters[0] as {persist: () => void}).persist)
-            ) {
-                newProperties = {} as ExternalProperties
-                for (const propertyName of Object.keys(this.self.propertyTypes))
-                    for (const name of [propertyName].concat(
-                        this.getPropertyAlias(propertyName) ?? []
-                    )) {
-                        const currentValue: unknown =
-                            (
-                                (parameters[0] as unknown as Event)
-                                    .currentTarget &&
-                                Object.prototype.hasOwnProperty.call(
-                                    (parameters[0] as
-                                        unknown as
-                                        {currentTarget: Mapping<unknown>}
-                                    ).currentTarget,
-                                    name
-                                )
-                            ) ?
-                                /*
-                                    Update all known properties from event
-                                    target instance.
-                                */
-                                (parameters[0] as
-                                    unknown as
-                                    {currentTarget: Mapping<unknown>}
-                                ).currentTarget[name] :
-                                /*
-                                    Update all known properties from adapter
-                                    instance.
-                                */
-                                this.getPropertyValue(name)
-
-                        if (currentValue !== this.externalProperties[name])
-                            (newProperties as Mapping<unknown>)[name] =
-                                currentValue
-                    }
-            } else if (![null, undefined].includes(
-                (newProperties.detail as {value: null} | null)?.value
-            ))
-                newProperties = {...newProperties.detail as ExternalProperties}
-
-            result = newProperties
-            this.reflectProperties(newProperties)
-        }
-
-        this.triggerRender('propertyReflected')
-
-        this.batchUpdates = oldBatchUpdatesConfiguration
-
-        return result
+        return reflectEventToProperties(this, name, parameters)
     }
     /**
      * Evaluates the given property value depending on its property definition
