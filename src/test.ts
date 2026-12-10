@@ -1075,7 +1075,9 @@ describe('ReactWeb', (): void => {
         host.innerHTML =
             '<render-function-slot-test><div slot="renderItem">' +
             '<button bind-property-title="String(data.id)" ' +
-            'bind-on-click="data.clickedId = data.id">x</button>' +
+            'bind-property-name="this.localName" ' +
+            'bind-on-click="data.clickedId = data.id; data.self = this">' +
+            'x</button>' +
             '</div></render-function-slot-test>'
         document.body.appendChild(host)
 
@@ -1083,9 +1085,13 @@ describe('ReactWeb', (): void => {
 
         const button = host.querySelector('button')
         expect(button?.getAttribute('title')).toStrictEqual('42')
+        // "this" refers to the component owning the slot.
+        expect(button?.getAttribute('name'))
+            .toStrictEqual('render-function-slot-test')
 
         button?.click()
         expect(item.clickedId).toStrictEqual(42)
+        expect(item.self).toBe(host.firstChild)
 
         host.remove()
     })

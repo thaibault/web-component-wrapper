@@ -500,8 +500,16 @@ export class ReactWeb<
                 name.startsWith('property-') ||
                 name === 'properties'
             ) {
+                /*
+                    NOTE: "this" in binding expressions refers to the
+                    component owning the slot (there is no persistent dom
+                    node since React replaces the slot template).
+                */
                 const {error, originalScopeNames, templateFunction} =
-                    compile(value as string, {scope: knownScopeNames})
+                    compile(
+                        value as string,
+                        {binding: this, scope: knownScopeNames}
+                    )
 
                 if (error) {
                     void log.warn(
@@ -520,10 +528,7 @@ export class ReactWeb<
                         name.substring('attribute-'.length) :
                         name.substring('property-'.length)
 
-                value = {
-                    originalScopeNames,
-                    templateFunction: templateFunction.bind(this)
-                }
+                value = {originalScopeNames, templateFunction}
             } else if (name.startsWith('on-')) {
                 name = delimitedToCamelCase(name)
 
@@ -538,7 +543,8 @@ export class ReactWeb<
                 const {
                     error, originalScopeNames, scopeNames, templateFunction
                 } = compile(
-                    value as string, {scope: knownScopeNames, execute: true}
+                    value as string,
+                    {binding: this, execute: true, scope: knownScopeNames}
                 )
 
                 if (error) {
@@ -551,8 +557,7 @@ export class ReactWeb<
                     continue
                 }
 
-                const eventHandler: TemplateFunction =
-                    templateFunction.bind(this)
+                const eventHandler: TemplateFunction = templateFunction
                 const expression = value as string
 
                 /*
