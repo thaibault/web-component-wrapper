@@ -259,10 +259,12 @@ export const evaluateDomNodeTemplate = <NodeType extends Node = Node>(
             component.evaluateCompiledDomNodeTemplate(compiledDomNode, scope)
 
         if (output !== null)
-            if (
-                options.unsafe &&
-                (domNode as unknown as Element).innerHTML
-            )
+            /*
+                NOTE: Templates grabbed from a "textarea" start with an empty
+                "innerHTML" (see "template" property), so we only check for
+                an element here.
+            */
+            if (options.unsafe && 'innerHTML' in domNode)
                 (domNode as unknown as Element).innerHTML = output
             else
                 domNode.textContent = output

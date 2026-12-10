@@ -187,6 +187,83 @@ describe('Web', (): void => {
         // Inherited object properties should not be interpreted as alias.
         expect(web.getPropertyAlias('toString')).toBeNull()
     })
+    test('reflectEventToProperties (batch updates)', async (): Promise<
+        void
+    > => {
+        let resolveMapping: (() => void) | undefined
+        /**
+         * Mock test class.
+         */
+        class EventWeb extends Web {
+            static eventToPropertyMapping = {
+                onAsync: (): Promise<null> => new Promise((resolve) => {
+                    resolveMapping = () => {
+                        resolve(null)
+                    }
+                }),
+                onFail: (): never => {
+                    throw new Error('Mapping failed.')
+                }
+            }
+        }
+
+        const web = createInstance(EventWeb)
+        expect(web.batchUpdates).toStrictEqual(true)
+
+        // Overlapping reflections should restore the original value.
+        const first = web.reflectEventToProperties('onAsync', [])
+        const firstResolve = resolveMapping
+        const second = web.reflectEventToProperties('onAsync', [])
+        expect(web.batchUpdates).toStrictEqual(false)
+
+        firstResolve?.()
+        await first
+        expect(web.batchUpdates).toStrictEqual(false)
+
+        resolveMapping?.()
+        await second
+        expect(web.batchUpdates).toStrictEqual(true)
+
+        // Failing mappers should restore it too.
+        await expect(web.reflectEventToProperties('onFail', [])).rejects
+            .toThrow('Mapping failed.')
+        expect(web.batchUpdates).toStrictEqual(true)
+    })
+    test('generateAliasIndex (subclass)', (): void => {
+        /**
+         * Mock test class.
+         */
+        class BaseAliasWeb extends Web {
+            static propertyAliases: Mapping = {label: 'title'}
+            static propertiesToReflectAsAttributes = ['title']
+            static propertyTypes: PropertiesConfiguration = {
+                ...Web.propertyTypes, title: string
+            }
+        }
+        /**
+         * Mock test class.
+         */
+        class ChildAliasWeb extends BaseAliasWeb {
+            static propertyAliases = {value: 'content'}
+            static propertiesToReflectAsAttributes = ['content']
+            static propertyTypes: PropertiesConfiguration = {
+                ...Web.propertyTypes, content: string
+            }
+        }
+
+        // NOTE: The parent class caches its indexes first.
+        createInstance(BaseAliasWeb)
+        const child = createInstance(ChildAliasWeb)
+
+        expect(child.getPropertyAlias('value')).toStrictEqual('content')
+        expect(child.getPropertyAlias('label')).toBeNull()
+        expect(ChildAliasWeb._propertiesToReflectAsAttributes?.has('content'))
+            .toStrictEqual(true)
+        expect(ChildAliasWeb._propertiesToReflectAsAttributes?.has('title'))
+            .toStrictEqual(false)
+        expect(BaseAliasWeb._propertiesToReflectAsAttributes?.has('title'))
+            .toStrictEqual(true)
+    })
     test('set(Internal|External)PropertyValue', (): void => {
         /**
          * Mock test class.
@@ -588,6 +665,13 @@ describe('Web', (): void => {
         expect(web.compileDomNodeTemplate(
             templateDomNode, ['a'], {unsafe: true}
         )).toHaveProperty('template', '${a}')
+
+        // Grabbed templates are rendered as markup on first evaluation.
+        const grabbedDomNode = document.createElement('div') as
+            HTMLDivElement & {template: string}
+        grabbedDomNode.template = '<b>${a}</b>'
+        web.evaluateDomNodeTemplate(grabbedDomNode, {a: 'x'}, {unsafe: true})
+        expect(grabbedDomNode.innerHTML).toStrictEqual('<b>x</b>')
     })
     test('evaluateCompiledDomNodeTemplate', (): void => {
         const web = createInstance(class extends Web {})
@@ -653,8 +737,9 @@ describe('Web', (): void => {
         expect(web.slots.header).toBe(web.firstChild)
         // Slots of nested components are left to them.
         expect(web.slots).not.toHaveProperty('inner')
-        // Without explicit default slot all children are used.
-        expect(web.slots.default).toStrictEqual(Array.from(web.childNodes))
+        // Without explicit default slot all unnamed children are used.
+        expect(web.slots.default)
+            .toStrictEqual(Array.from(web.childNodes).slice(1))
 
         const explicitWeb = createInstance(class extends Web {})
         explicitWeb.innerHTML =
@@ -738,6 +823,52 @@ describe('Web', (): void => {
         // Fallback name.
         expect(child.scope).toHaveProperty('instance', child)
         expect(child.scope).toHaveProperty('self', child)
+    })
+    test('failing render cycles', async (): Promise<void> => {
+        const errorSpy = jest.spyOn(log, 'error')
+            .mockImplementation((): Promise<void> => Promise.resolve())
+
+        let fail = true
+        /**
+         * Mock component whose rendering fails until "fail" is unset.
+         */
+        class FailingRenderWeb extends Web {
+            static _name = 'FailingRenderWeb'
+            static content = 'rendered'
+            static doRender = true
+
+            async render(
+                reason = 'unknown', resolveRendering = true
+            ): Promise<void> {
+                if (fail)
+                    throw new Error('broken')
+
+                return super.render(reason, resolveRendering)
+            }
+        }
+        customElements.define('failing-render-web', FailingRenderWeb)
+
+        const element = createRegisteredElement(
+            'failing-render-web', FailingRenderWeb
+        )
+        const firstRendering = element.renderState.promise
+        document.body.appendChild(element)
+
+        // A failing rendering is logged and does not leave awaiting code hang.
+        await expect(firstRendering).resolves.toStrictEqual('connected')
+        expect(errorSpy).toHaveBeenCalledTimes(1)
+        expect(element.renderState.pending).toStrictEqual(false)
+
+        // Later rendering cycles still work.
+        fail = false
+        element.triggerRender('retry')
+        await timeout(50)
+
+        expect(element.renderState.pending).toStrictEqual(false)
+        expect(element.innerHTML).toStrictEqual('rendered')
+        expect(errorSpy).toHaveBeenCalledTimes(1)
+
+        element.remove()
     })
     /// endregion
 })
@@ -857,6 +988,106 @@ describe('ReactWeb', (): void => {
         await timeout()
         expect(react).toHaveProperty('property', 'test')
         expect(document.querySelector('div')?.className).toStrictEqual('test')
+    })
+    test('slots of nested components', async (): Promise<void> => {
+        /**
+         * Mock function component rendering two named slots.
+         * @param properties - Component properties.
+         * @param properties.first - First slot content.
+         * @param properties.second - Second slot content.
+         * @returns Rendered element.
+         */
+        const outer = Object.assign(
+            (
+                {first, second}: {first?: ReactElement, second?: ReactElement}
+            ): ReactElement =>
+                createElement(
+                    'section',
+                    null,
+                    createElement('i', null, first),
+                    createElement('b', null, second)
+                ),
+            {propTypes: {first: 'any', second: 'any'}}
+        )
+        /**
+         * Mock function component rendering its children.
+         * @param properties - Component properties.
+         * @param properties.children - Content to render.
+         * @returns Rendered element.
+         */
+        const inner = (
+            {children}: {children?: ReactElement}
+        ): ReactElement => createElement('em', null, children ?? 'none')
+
+        wrapAsWebComponent(outer, 'SlotOuterTest').register()
+        wrapAsWebComponent(inner as FunctionComponent<unknown>, 'SlotInnerTest')
+            .register()
+
+        for (const html of [
+            '<div slot="first"><slot-inner-test><span>inner</span>' +
+            '</slot-inner-test></div><div slot="second">B</div>',
+            '<div slot="first">A</div><div slot="second"><slot-inner-test>' +
+            '<span>inner</span></slot-inner-test></div>'
+        ]) {
+            const host = document.createElement('div')
+            host.innerHTML = `<slot-outer-test>${html}</slot-outer-test>`
+            document.body.appendChild(host)
+
+            await timeout(50)
+
+            expect(host.querySelector('em')?.innerHTML)
+                .toStrictEqual('<span>inner</span>')
+
+            host.remove()
+        }
+    })
+    test('event bindings in render function slots', async (): Promise<
+        void
+    > => {
+        /**
+         * Mock function component rendering an item via a render function.
+         * @param properties - Component properties.
+         * @param properties.renderItem - Render function.
+         * @returns Rendered element.
+         */
+        const item: Mapping<unknown> = {id: 42}
+        const list = Object.assign(
+            (
+                {renderItem}: {renderItem?: (item: Mapping<unknown>) => unknown}
+            ): ReactElement =>
+                createElement(
+                    'ul',
+                    null,
+                    renderItem ? renderItem(item) as ReactElement : null
+                ),
+            {propTypes: {renderItem: 'function'}}
+        )
+
+        wrapAsWebComponent(
+            list, 'RenderFunctionSlotTest', {renderProperties: ['renderItem']}
+        ).register()
+
+        const host = document.createElement('div')
+        /*
+            NOTE: Named slots must not be compiled as "children" (where "data"
+            is not available) if no explicit default slot is given.
+        */
+        host.innerHTML =
+            '<render-function-slot-test><div slot="renderItem">' +
+            '<button bind-property-title="String(data.id)" ' +
+            'bind-on-click="data.clickedId = data.id">x</button>' +
+            '</div></render-function-slot-test>'
+        document.body.appendChild(host)
+
+        await timeout(50)
+
+        const button = host.querySelector('button')
+        expect(button?.getAttribute('title')).toStrictEqual('42')
+
+        button?.click()
+        expect(item.clickedId).toStrictEqual(42)
+
+        host.remove()
     })
     test('isReactComponent', (): void => {
         /**

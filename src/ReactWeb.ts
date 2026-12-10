@@ -442,7 +442,11 @@ export class ReactWeb<
             // region pre-compile nested render context
             domNode.determineRenderScope()
 
-            if (Object.keys(this.compiledSlots).length === 0)
+            /*
+                NOTE: Nested components do not render themselves, so their
+                slots have to be compiled here (once).
+            */
+            if (Object.keys(domNode.compiledSlots).length === 0)
                 domNode.preCompileSlots()
             // endregion
             /*
@@ -466,6 +470,15 @@ export class ReactWeb<
         /// region pre-compile dynamic properties
         let knownScopeNames: Array<string> = Object.keys(scope)
         const compiledProperties: Mapping<PreCompiledItem> = {}
+        /*
+            NOTE: Event handlers have to be bound to the scope they are
+            rendered with (e.g. "data" of a render function call) and not to
+            the scope known while pre-compiling.
+        */
+        const eventHandlerFactories: Mapping<
+            (runtimeScope: Mapping<unknown>) =>
+                (...parameters: Array<unknown>) => void
+        > = {}
         for (const attributeName of (domNode as HTMLElement).getAttributeNames(
         )) {
             let value: unknown =
@@ -540,37 +553,50 @@ export class ReactWeb<
 
                 const eventHandler: TemplateFunction =
                     templateFunction.bind(this)
+                const expression = value as string
 
-                value = (...parameters: Array<unknown>): void => {
-                    scope.event = parameters[0]
-                    scope.parameters = parameters
+                /*
+                    NOTE: Properties of components are evaluated already by
+                    them self (see note below).
+                */
+                if (!isComponent)
+                    eventHandlerFactories[name] = (
+                        runtimeScope: Mapping<unknown>
+                    ) => (...parameters: Array<unknown>): void => {
+                        const handlerScope: Mapping<unknown> = {
+                            ...runtimeScope,
+                            event: parameters[0],
+                            parameters
+                        }
 
-                    try {
-                        eventHandler(
-                            /*
-                                NOTE: We want to be ensured to have the same
-                                ordering as we have for the scope names and to
-                                call internal registered getter by retrieving
-                                values. So simple using
-                                "...Object.values(scope)" is not appreciate
-                                here.
-                            */
-                            ...originalScopeNames.map(
-                                (name: string): unknown => scope[name]
+                        try {
+                            eventHandler(
+                                /*
+                                    NOTE: We want to be ensured to have the
+                                    same ordering as we have for the scope
+                                    names. So simple using
+                                    "...Object.values(scope)" is not
+                                    appreciate here.
+                                */
+                                ...originalScopeNames.map(
+                                    (name: string): unknown =>
+                                        handlerScope[name]
+                                )
                             )
-                        )
-                    } catch (error) {
-                        void log.warn(
-                            'Error occurred during processing given',
-                            `event binding "${attributeName}" on node: `,
-                            domNode,
-                            `Given expression "${value as string}" could`,
-                            'not be evaluated with given scope names',
-                            `"${scopeNames.join('", "')}":`,
-                            represent(error)
-                        )
+                        } catch (error) {
+                            void log.warn(
+                                'Error occurred during processing given',
+                                `event binding "${attributeName}" on node: `,
+                                domNode,
+                                `Given expression "${expression}" could`,
+                                'not be evaluated with given scope names',
+                                `"${scopeNames.join('", "')}":`,
+                                represent(error)
+                            )
+                        }
                     }
-                }
+
+                continue
             } else
                 name = attributeName
 
@@ -611,6 +637,12 @@ export class ReactWeb<
             // endregion
             let properties: InternalProperties = {...staticProperties}
             // region evaluate dynamic properties
+            for (const [name, createEventHandler] of Object.entries(
+                eventHandlerFactories
+            ))
+                (properties as Mapping<unknown>)[name] =
+                    createEventHandler(runtimeScope)
+
             for (const [
                 name, {originalScopeNames, templateFunction}
             ] of Object.entries(compiledProperties)) {

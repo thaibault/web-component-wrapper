@@ -170,9 +170,14 @@ export const grabGivenSlots = (component: SlotsComponent): void => {
     if (component.slots.default)
         component.slots.default =
             ([] as Array<Node>).concat(component.slots.default)
-    else if (component.childNodes.length > 0)
-        component.slots.default = Array.from(component.childNodes)
-            .map((domNode: Node): Node => component.grabSlotContent(domNode))
     else
-        component.slots.default = []
+        /*
+            NOTE: Without an explicit default slot all child nodes which are
+            not assigned to a named slot are used.
+        */
+        component.slots.default = Array.from(component.childNodes)
+            .filter((domNode: Node): boolean =>
+                !(domNode as Partial<Element>).hasAttribute?.('slot')
+            )
+            .map((domNode: Node): Node => component.grabSlotContent(domNode))
 }

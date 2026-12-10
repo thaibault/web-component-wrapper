@@ -309,7 +309,16 @@ export class Web<
         */
         this.self = this.constructor as unknown as typeof Web
 
-        if (!this.self._propertiesToReflectAsAttributes)
+        /*
+            NOTE: Only use the cache if it belongs to this class and not to a
+            parent class (static properties are inherited).
+        */
+        if (
+            !Object.prototype.hasOwnProperty.call(
+                this.self, '_propertiesToReflectAsAttributes'
+            ) ||
+            !this.self._propertiesToReflectAsAttributes
+        )
             this.self._propertiesToReflectAsAttributes =
                 this.self.normalizePropertyTypeList(
                     this.self.propertiesToReflectAsAttributes
@@ -365,11 +374,11 @@ export class Web<
                             this.batchedAttributeUpdateRunning = false
                             this.batchedUpdateRunning = false
 
-                            void this.render('attributeChanged')
+                            this.renderSafely('attributeChanged')
                         })
                     }
                 } else
-                    void this.render('attributeChanged')
+                    this.renderSafely('attributeChanged')
 
                 resolve()
             })
@@ -428,10 +437,10 @@ export class Web<
         this.reflectExternalProperties(this.externalProperties)
 
         if (this.runDomConnectionAndRenderingInSameEventQueue)
-            void this.render('connected')
+            this.renderSafely('connected')
         else
             void timeout(() => {
-                void this.render('connected')
+                this.renderSafely('connected')
             })
     }
     /**
@@ -584,7 +593,7 @@ export class Web<
 
                 void timeout((): void => {
                     if (value !== undefined && this.isStateProperty(name)) {
-                        void this.render('preStatePropertyChanged')
+                        this.renderSafely('preStatePropertyChanged')
 
                         void timeout(() => {
                             this.setInternalPropertyValue(name, undefined)
@@ -592,7 +601,7 @@ export class Web<
                             this.batchedPropertyUpdateRunning = false
                             this.batchedUpdateRunning = false
 
-                            void this.render('postStatePropertyChanged')
+                            this.renderSafely('postStatePropertyChanged')
 
                             this.triggerOutputEvents()
                         })
@@ -600,7 +609,7 @@ export class Web<
                         this.batchedPropertyUpdateRunning = false
                         this.batchedUpdateRunning = false
 
-                        void this.render('propertyChanged')
+                        this.renderSafely('propertyChanged')
 
                         this.triggerOutputEvents()
                     }
@@ -609,14 +618,14 @@ export class Web<
         } else {
             const isStateProperty: boolean = this.isStateProperty(name)
 
-            void this.render(
+            this.renderSafely(
                 isStateProperty ? 'preStatePropertyChanged' : 'propertyChanged'
             )
 
             if (value !== undefined && isStateProperty) {
                 this.setInternalPropertyValue(name, undefined)
 
-                void this.render('postStatePropertyChanged')
+                this.renderSafely('postStatePropertyChanged')
             }
 
             this.triggerOutputEvents()
@@ -1067,11 +1076,27 @@ export class Web<
                 void timeout(() => {
                     this.batchedUpdateRunning = false
 
-                    void this.render(reason)
+                    this.renderSafely(reason)
                 })
             }
         } else
-            void this.render(reason)
+            this.renderSafely(reason)
+    }
+    /**
+     * Starts a rendering cycle without awaiting it. Errors are logged and
+     * the current rendering promise gets resolved anyway, so that nothing
+     * waiting for it (including later rendering cycles) hangs forever.
+     * @param reason - A description why rendering should be triggered.
+     */
+    renderSafely(reason: string) {
+        this.render(reason).catch((error: unknown): void => {
+            void log.error(
+                `Rendering "${this.self._name}" (${reason}) failed:`, error
+            )
+
+            this.renderState.resolve(reason)
+            this.prepareNewRenderingPromise()
+        })
     }
     /**
      * Creates shadow root if not created yet and assigns to the current root

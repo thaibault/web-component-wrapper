@@ -99,7 +99,13 @@ export const isStateProperty = (
  * @param component - Component to reflect properties on.
  */
 export const generateAliasIndex = (component: ReflectionComponent) => {
-    if (!component.self._propertyAliasIndex) {
+    // NOTE: Static properties of a parent class are inherited.
+    if (
+        !Object.prototype.hasOwnProperty.call(
+            component.self, '_propertyAliasIndex'
+        ) ||
+        !component.self._propertyAliasIndex
+    ) {
         component.self._propertyAliasIndex = {...component.self.propertyAliases}
         // Align alias mapping for better performance while mapping them.
         for (const [name, value] of Object.entries(
@@ -267,6 +273,13 @@ export const reflectProperties = (
         if (Object.prototype.hasOwnProperty.call(properties, name))
             component.setInternalPropertyValue(name, properties[name])
 }
+/*
+    Number of currently running event reflections per component and the
+    batch updates configuration to restore when the last one has finished.
+*/
+const runningEventReflections = new WeakMap<
+    object, {batchUpdates: boolean, count: number}
+>()
 /**
  * Reflect the given event handler call with the given parameter back to
  * current properties state.
@@ -290,10 +303,46 @@ export const reflectEventToProperties = async <
         On the other hand, it can be necessary to immediately reflect a
         property change to the component internal state to avoid
         contradicting internal render cycles.
+        NOTE: Event mapper may be asynchronous, so reflections can overlap.
+        The original configuration is restored when the last one has
+        finished (even if it failed).
     */
-    const oldBatchUpdatesConfiguration: boolean = component.batchUpdates
+    let state = runningEventReflections.get(component)
+    if (!state) {
+        state = {batchUpdates: component.batchUpdates, count: 0}
+        runningEventReflections.set(component, state)
+    }
+    state.count += 1
     component.batchUpdates = false
 
+    try {
+        return await reflectEventToPropertiesUnbatched(
+            component, name, parameters
+        )
+    } finally {
+        state.count -= 1
+        if (state.count === 0) {
+            runningEventReflections.delete(component)
+            component.batchUpdates = state.batchUpdates
+        }
+    }
+}
+/**
+ * Reflect the given event handler call with the given parameter back to
+ * current properties state (batching has to be disabled by the caller).
+ * @param component - Component to reflect properties on.
+ * @param name - Event name.
+ * @param parameters - List of parameter to given event handler call.
+ * @returns Mapped properties or null if nothing could be mapped.
+ */
+const reflectEventToPropertiesUnbatched = async <
+    ExternalProperties extends Mapping<unknown> = Mapping<unknown>,
+    InternalProperties extends Mapping<unknown> = Mapping<unknown>
+>(
+    component: ReflectionComponent<ExternalProperties, InternalProperties>,
+    name: string,
+    parameters: Array<unknown>
+): Promise<Partial<ExternalProperties> | null> => {
     let result: Partial<ExternalProperties> | null = null
 
     let handled = false
@@ -396,8 +445,6 @@ export const reflectEventToProperties = async <
     }
 
     component.triggerRender('propertyReflected')
-
-    component.batchUpdates = oldBatchUpdatesConfiguration
 
     return result
 }
