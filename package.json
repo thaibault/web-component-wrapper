@@ -136,7 +136,7 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "typescript-eslint": "^8.75.0",
-    "web-documentation": "^2.0.0",
+    "web-documentation": "^2.0.1",
     "weboptimizer": "^4.0.134",
     "webpack-dev-server": "^6.2.1"
   },
